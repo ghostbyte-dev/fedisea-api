@@ -5,7 +5,7 @@ services:
       - .env
     networks:
       - fedisea-network
-      - proxy-network
+      - proxy
     volumes:
       - fedisea_icons:/app/icons
     restart: unless-stopped
@@ -16,7 +16,7 @@ services:
     volumes:
       - fedisea_icons:/usr/share/nginx/html:ro
     networks:
-      - proxy-network
+      - proxy
     restart: unless-stopped
 
 volumes:
@@ -26,5 +26,5 @@ volumes:
 networks:
   fedisea-network:
     external: true
-  proxy-network:
+  proxy:
     external: true
