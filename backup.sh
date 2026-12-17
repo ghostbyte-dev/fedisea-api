@@ -1,36 +1,46 @@
 #!/bin/bash
-set -a
-source /root/fedisea-api/.env
-set +a
+set -euo pipefail
 
-# Generate timestamp (format: YYYYMMDD_HHMMSS)
+# Configuration
+PROJECT_DIR="/srv/fedisea-api"
+BACKUP_DIR="/root/backups/fedisea-backup"
+DB_CONTAINER="fedisea_db"
+ICONS_VOLUME="fedisea-api_fedisea_icons"
+RETENTION_DAYS=7
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 
-PROJECT_DIR="/root/fedisea-api"
-BACKUP_DIR="/root/fedisea-backup"
-DB_BACKUP_FILE="backup_$TIMESTAMP.sql.gz"
-ICONS_BACKUP_FILE="icons_backup_$TIMESTAMP.tar.gz"
+DB_BACKUP_FILE="$BACKUP_DIR/backup_${TIMESTAMP}.sql.gz"
+ICONS_BACKUP_FILE="$BACKUP_DIR/icons_backup_${TIMESTAMP}.tar.gz"
+DOCKER="/usr/bin/docker"
+
+# Load environment variables
+set -a
+# shellcheck source=/dev/null
+source "$PROJECT_DIR/.env"
+set +a
 
 mkdir -p "$BACKUP_DIR"
 
-# Dump Postgres database
-/usr/bin/docker exec -e PGPASSWORD="$DB_PASSWORD" fedisea_db sh -c "pg_dump -U $DB_USER $DB_NAME | gzip > /$DB_BACKUP_FILE"
+echo "[$TIMESTAMP] Starting backup..."
 
-/usr/bin/docker cp fedisea_db:/$DB_BACKUP_FILE "$BACKUP_DIR/"
+# 1. Dump Postgres database directly to host (avoids container storage & docker cp)
+"$DOCKER" exec -e PGPASSWORD="$DB_PASSWORD" "$DB_CONTAINER" \
+  pg_dump -U "$DB_USER" "$DB_NAME" |
+  gzip >"$DB_BACKUP_FILE"
 
-/usr/bin/docker exec fedisea_db rm /$DB_BACKUP_FILE
-
-# Backup the fedisea_icons named volume via a throwaway container
-/usr/bin/docker run --rm \
-  -v fedisea-api_fedisea_icons:/icons:ro \
-  -v "$BACKUP_DIR":/backup \
-  alpine sh -c "tar -czf /backup/$ICONS_BACKUP_FILE -C /icons ."
+# 2. Backup the icons volume
+"$DOCKER" run --rm \
+  -v "${ICONS_VOLUME}:/icons:ro" \
+  -v "$BACKUP_DIR:/backup" \
+  alpine tar -czf "/backup/$(basename "$ICONS_BACKUP_FILE")" -C /icons .
 
 echo "Backup completed:"
-echo "  - Postgres: $BACKUP_DIR/$DB_BACKUP_FILE"
-echo "  - Icons volume: $BACKUP_DIR/$ICONS_BACKUP_FILE"
+echo "  - Postgres: $DB_BACKUP_FILE ($(du -h "$DB_BACKUP_FILE" | cut -f1))"
+echo "  - Icons:    $ICONS_BACKUP_FILE ($(du -h "$ICONS_BACKUP_FILE" | cut -f1))"
 
-echo "Deleting old backups..."
-find "$BACKUP_DIR" -type f -mtime +7 -delete
+# 3. Delete old backups (scoped to backup files only)
+echo "Deleting backups older than $RETENTION_DAYS days..."
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name "backup_*.sql.gz" -o -name "icons_backup_*.tar.gz" \) -mtime +"$RETENTION_DAYS" -delete
 
-echo "Finished"
+echo "Finished."
+
